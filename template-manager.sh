@@ -30,7 +30,7 @@ fi
 : ${NAMESERVER:="1.1.1.1 8.8.8.8 2606:4700:4700::1001"}  # DNS servers
 
 # Required commands
-REQUIRED_COMMANDS="jq wget virt-customize"
+REQUIRED_COMMANDS="jq wget virt-customize guestfish virt-cat virt-ls"
 
 # Function to check required commands
 check_requirements() {
@@ -47,8 +47,8 @@ check_requirements() {
                 "wget")
                     missing_packages+=("wget")
                     ;;
-                "virt-customize")
-                    missing_packages+=("libguestfs-tools")
+                "virt-customize"|"guestfish"|"virt-cat"|"virt-ls")
+                    [[ " ${missing_packages[*]} " == *" libguestfs-tools "* ]] || missing_packages+=("libguestfs-tools")
                     ;;
             esac
         fi
@@ -174,6 +174,44 @@ download_template() {
     fi
 }
 
+# Function to clear the per-machine identity, so every clone of the template gets its own.
+# /etc/machine-id must exist and be empty: systemd then generates a new ID on first boot.
+# SSH host keys are regenerated on first boot by cloud-init (Debian/Ubuntu) or sshd-keygen (RHEL family).
+# This must be the last change to the image. Every virt-customize --run-command fills an empty
+# /etc/machine-id again, so the reset and the check use guestfish and virt-cat, which run nothing in the guest.
+reset_identity() {
+    local file_name=$1
+
+    echo "Clearing machine identity in $file_name"
+    # A real file at /var/lib/dbus/machine-id would keep the old ID; a symlink already follows /etc/machine-id
+    if [ "$(guestfish --ro -a "$file_name" -i is-file /var/lib/dbus/machine-id 2>/dev/null)" = "true" ]; then
+        guestfish -a "$file_name" -i rm /var/lib/dbus/machine-id : ln-s /etc/machine-id /var/lib/dbus/machine-id || return 1
+    fi
+    guestfish -a "$file_name" -i <<'GUESTFISH' || return 1
+truncate /etc/machine-id
+-glob rm-f /etc/ssh/ssh_host_*
+-rm-f /var/lib/systemd/random-seed
+-rm-rf /var/lib/cloud/instance
+-rm-rf /var/lib/cloud/instances
+-rm-rf /var/lib/cloud/data
+-rm-rf /var/lib/cloud/sem
+-rm-f /var/log/cloud-init.log
+-rm-f /var/log/cloud-init-output.log
+GUESTFISH
+
+    # Refuse to build a template whose clones would share one machine ID
+    local bytes
+    bytes=$(virt-cat -a "$file_name" /etc/machine-id | wc -c) || return 1
+    if [ "$bytes" -ne 0 ]; then
+        echo "Error: /etc/machine-id is not empty in $file_name ($bytes bytes)"
+        return 1
+    fi
+    if [ -n "$(virt-ls -a "$file_name" /etc/ssh | grep '^ssh_host_')" ]; then
+        echo "Error: SSH host keys are still present in $file_name"
+        return 1
+    fi
+}
+
 # Function to customize image
 customize_image() {
     local file_name=$1
@@ -200,6 +238,7 @@ customize_image() {
             virt-customize -a "$file_name" --run-command 'sed -i -e "s/^#Port 22/Port 22/" -e "s/^#AddressFamily any/AddressFamily any/" -e "s/^#ListenAddress 0.0.0.0/ListenAddress 0.0.0.0/" -e "s/^#ListenAddress ::/ListenAddress ::/" /etc/ssh/sshd_config'
             virt-customize -a "$file_name" --run-command 'sed -i "/^#PasswordAuthentication[[:space:]]/cPasswordAuthentication yes" /etc/ssh/sshd_config && sed -i "/^PasswordAuthentication no/cPasswordAuthentication yes" /etc/ssh/sshd_config'
             virt-customize -a "$file_name" --run-command 'sed -i "s/^#PermitRootLogin prohibit-password/PermitRootLogin yes/" /etc/ssh/sshd_config'
+            reset_identity "$file_name" || return 1
             ;;
         
         # RHEL-based systems
@@ -222,6 +261,7 @@ customize_image() {
             if [[ "$os_type" =~ ^(rocky8|alma8|centos8)$ ]]; then
                 virt-customize -a "$file_name" --run-command 'sed -i "1iInclude /etc/ssh/sshd_config.d/*.conf" /etc/ssh/sshd_config'
             fi
+            reset_identity "$file_name" || return 1
             ;;
         
         # FreeBSD (no customization needed)
@@ -387,7 +427,12 @@ create_template() {
     cd "$WORK_DIR"
     
     # Customize and create template
-    customize_image "$filename" "$os_type_internal"
+    if ! customize_image "$filename" "$os_type_internal"; then
+        echo "Error: customizing $filename failed; template not created"
+        cd ..
+        rm -f "$WORK_DIR/$filename"
+        return 1
+    fi
     
     # Create new VM with basic configuration
     if [ "$os_type" = "windows" ]; then

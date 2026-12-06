@@ -132,6 +132,21 @@ TIMEZONE="Asia/Jakarta"                  # Default timezone
 NAMESERVER="1.1.1.1 8.8.8.8"            # DNS servers
 ```
 
+### Unique identity per clone
+
+Package installs during customization can fill `/etc/machine-id`. A template that keeps it makes every clone share one machine ID. Clones then collide on DHCP leases, IPv6 addresses, journald and anything keyed on that ID.
+
+For every Linux image, the template manager therefore finishes customization with these steps:
+
+- empty `/etc/machine-id`, so systemd generates a new ID on first boot;
+- point `/var/lib/dbus/machine-id` at `/etc/machine-id`;
+- remove the SSH host keys, so they are regenerated on first boot;
+- remove `random-seed` and any cloud-init state.
+
+It refuses to create the template if `/etc/machine-id` is still filled afterwards.
+
+To check an existing template, boot two clones and compare `cat /etc/machine-id` in both. Templates built before this change need to be rebuilt.
+
 ## Theme Customization
 
 Apply custom themes to your Proxmox interface:
