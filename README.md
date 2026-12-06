@@ -30,8 +30,10 @@ A collection of tools for Proxmox VE administration, featuring a powerful templa
 1. Update system and install required packages:
 ```bash
 apt update -y
-apt install git vim libguestfs-tools jq wget sudo -y
+apt install git vim libguestfs-tools dhcpcd-base jq wget sudo -y
 ```
+
+`dhcpcd-base` gives the libguestfs appliance a network connection, so `virt-customize` can install packages (such as `qemu-guest-agent`) into the images. Proxmox VE 9 no longer ships a DHCP client by default. Without one, every package install fails with "Temporary failure resolving". The template manager now stops instead of building a template without the guest agent.
 
 2. Clone the repository:
 ```bash

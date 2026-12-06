@@ -54,6 +54,13 @@ check_requirements() {
         fi
     done
     
+    # virt-customize gets network (for package installs) only when the host can run a DHCP client
+    # inside the libguestfs appliance. Proxmox VE 9 (Debian 13) no longer ships one by default.
+    if ! command -v dhcpcd >/dev/null 2>&1 && ! command -v dhclient >/dev/null 2>&1; then
+        missing_commands+=("dhcpcd")
+        missing_packages+=("dhcpcd-base")
+    fi
+
     if [ ${#missing_commands[@]} -ne 0 ]; then
         echo "Error: Required commands are missing: ${missing_commands[*]}"
         echo "Please install the following packages:"
@@ -224,20 +231,20 @@ customize_image() {
         "debian"|"debian-eol"|"ubuntu")
             # Debian EOL specific repository changes
             if [ "$os_type" = "debian-eol" ]; then
-                virt-customize -a "$file_name" --run-command "sed -i 's|http://deb.debian.org|http://archive.debian.org|g' /etc/apt/sources.list"
-                virt-customize -a "$file_name" --run-command "sed -i 's|http://security.debian.org|http://archive.debian.org|g' /etc/apt/sources.list"
+                virt-customize -a "$file_name" --run-command "sed -i 's|http://deb.debian.org|http://archive.debian.org|g' /etc/apt/sources.list" || return 1
+                virt-customize -a "$file_name" --run-command "sed -i 's|http://security.debian.org|http://archive.debian.org|g' /etc/apt/sources.list" || return 1
             fi
-            virt-customize -a "$file_name" --install qemu-guest-agent,vim,wget
-            virt-customize -a "$file_name" --run-command "systemctl enable qemu-guest-agent"
-            virt-customize -a "$file_name" --timezone "$TIMEZONE"
+            virt-customize -a "$file_name" --install qemu-guest-agent,vim,wget || return 1
+            virt-customize -a "$file_name" --run-command "systemctl enable qemu-guest-agent" || return 1
+            virt-customize -a "$file_name" --timezone "$TIMEZONE" || return 1
             
             if [ "$os_type" = "ubuntu" ]; then
-                virt-customize -a "$file_name" --run-command "mv /etc/ssh/sshd_config.d/60-cloudimg-settings.conf /etc/ssh/sshd_config.d/60-cloudimg-settings.conf.disable"
+                virt-customize -a "$file_name" --run-command "mv /etc/ssh/sshd_config.d/60-cloudimg-settings.conf /etc/ssh/sshd_config.d/60-cloudimg-settings.conf.disable" || return 1
             fi
             
-            virt-customize -a "$file_name" --run-command 'sed -i -e "s/^#Port 22/Port 22/" -e "s/^#AddressFamily any/AddressFamily any/" -e "s/^#ListenAddress 0.0.0.0/ListenAddress 0.0.0.0/" -e "s/^#ListenAddress ::/ListenAddress ::/" /etc/ssh/sshd_config'
-            virt-customize -a "$file_name" --run-command 'sed -i "/^#PasswordAuthentication[[:space:]]/cPasswordAuthentication yes" /etc/ssh/sshd_config && sed -i "/^PasswordAuthentication no/cPasswordAuthentication yes" /etc/ssh/sshd_config'
-            virt-customize -a "$file_name" --run-command 'sed -i "s/^#PermitRootLogin prohibit-password/PermitRootLogin yes/" /etc/ssh/sshd_config'
+            virt-customize -a "$file_name" --run-command 'sed -i -e "s/^#Port 22/Port 22/" -e "s/^#AddressFamily any/AddressFamily any/" -e "s/^#ListenAddress 0.0.0.0/ListenAddress 0.0.0.0/" -e "s/^#ListenAddress ::/ListenAddress ::/" /etc/ssh/sshd_config' || return 1
+            virt-customize -a "$file_name" --run-command 'sed -i "/^#PasswordAuthentication[[:space:]]/cPasswordAuthentication yes" /etc/ssh/sshd_config && sed -i "/^PasswordAuthentication no/cPasswordAuthentication yes" /etc/ssh/sshd_config' || return 1
+            virt-customize -a "$file_name" --run-command 'sed -i "s/^#PermitRootLogin prohibit-password/PermitRootLogin yes/" /etc/ssh/sshd_config' || return 1
             reset_identity "$file_name" || return 1
             ;;
         
@@ -245,21 +252,21 @@ customize_image() {
         "centos"|"centos8"|"rocky"|"alma"|"rocky8"|"alma8")
             # CentOS 8 specific repository changes
             if [ "$os_type" = "centos8" ]; then
-                virt-customize -a "$file_name" --run-command "sed -i 's/mirrorlist/#mirrorlist/g' /etc/yum.repos.d/CentOS-*"
-                virt-customize -a "$file_name" --run-command "sed -i 's|#baseurl=http://mirror.centos.org|baseurl=http://vault.centos.org|g' /etc/yum.repos.d/CentOS-*"
+                virt-customize -a "$file_name" --run-command "sed -i 's/mirrorlist/#mirrorlist/g' /etc/yum.repos.d/CentOS-*" || return 1
+                virt-customize -a "$file_name" --run-command "sed -i 's|#baseurl=http://mirror.centos.org|baseurl=http://vault.centos.org|g' /etc/yum.repos.d/CentOS-*" || return 1
             fi
 
             # Common RHEL-based system configuration
-            virt-customize -a "$file_name" --install vim,wget
-            virt-customize -a "$file_name" --selinux-relabel --timezone $TIMEZONE
-            virt-customize -a "$file_name" --run-command "mkdir -p /etc/ssh/sshd_config.d/ && touch /etc/ssh/sshd_config.d/01-allow-password-auth.conf"
-            virt-customize -a "$file_name" --run-command 'sed -i -e "s/^#Port 22/Port 22/" -e "s/^#AddressFamily any/AddressFamily any/" -e "s/^#ListenAddress 0.0.0.0/ListenAddress 0.0.0.0/" -e "s/^#ListenAddress ::/ListenAddress ::/" /etc/ssh/sshd_config'
-            virt-customize -a "$file_name" --run-command "echo 'PasswordAuthentication yes' >> /etc/ssh/sshd_config.d/01-allow-password-auth.conf"
-            virt-customize -a "$file_name" --run-command 'sed -i "s/^#PermitRootLogin prohibit-password/PermitRootLogin yes/" /etc/ssh/sshd_config'
+            virt-customize -a "$file_name" --install vim,wget || return 1
+            virt-customize -a "$file_name" --selinux-relabel --timezone $TIMEZONE || return 1
+            virt-customize -a "$file_name" --run-command "mkdir -p /etc/ssh/sshd_config.d/ && touch /etc/ssh/sshd_config.d/01-allow-password-auth.conf" || return 1
+            virt-customize -a "$file_name" --run-command 'sed -i -e "s/^#Port 22/Port 22/" -e "s/^#AddressFamily any/AddressFamily any/" -e "s/^#ListenAddress 0.0.0.0/ListenAddress 0.0.0.0/" -e "s/^#ListenAddress ::/ListenAddress ::/" /etc/ssh/sshd_config' || return 1
+            virt-customize -a "$file_name" --run-command "echo 'PasswordAuthentication yes' >> /etc/ssh/sshd_config.d/01-allow-password-auth.conf" || return 1
+            virt-customize -a "$file_name" --run-command 'sed -i "s/^#PermitRootLogin prohibit-password/PermitRootLogin yes/" /etc/ssh/sshd_config' || return 1
 
             # Version 8 specific SSH config
             if [[ "$os_type" =~ ^(rocky8|alma8|centos8)$ ]]; then
-                virt-customize -a "$file_name" --run-command 'sed -i "1iInclude /etc/ssh/sshd_config.d/*.conf" /etc/ssh/sshd_config'
+                virt-customize -a "$file_name" --run-command 'sed -i "1iInclude /etc/ssh/sshd_config.d/*.conf" /etc/ssh/sshd_config' || return 1
             fi
             reset_identity "$file_name" || return 1
             ;;
